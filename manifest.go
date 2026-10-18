@@ -152,6 +152,9 @@ func parseObject(data []byte) (map[string]json.RawMessage, error) {
 		if err := decoder.Decode(&value); err != nil {
 			return nil, fmt.Errorf("JSON field %q: %w", name, err)
 		}
+		if err := validateNestedJSONFields(value); err != nil {
+			return nil, fmt.Errorf("JSON field %q: %w", name, err)
+		}
 		object[name] = value
 	}
 	if _, err := decoder.Token(); err != nil {
@@ -161,6 +164,31 @@ func parseObject(data []byte) (map[string]json.RawMessage, error) {
 		return nil, fmt.Errorf("unexpected data after JSON object")
 	}
 	return object, nil
+}
+
+// encoding/json otherwise silently accepts duplicate keys in nested objects,
+// including executable MCP environment definitions and hooks inside arrays.
+func validateNestedJSONFields(raw json.RawMessage) error {
+	raw = bytes.TrimSpace(raw)
+	if len(raw) == 0 {
+		return fmt.Errorf("empty JSON value")
+	}
+	switch raw[0] {
+	case '{':
+		_, err := parseObject(raw)
+		return err
+	case '[':
+		var values []json.RawMessage
+		if err := json.Unmarshal(raw, &values); err != nil {
+			return err
+		}
+		for _, value := range values {
+			if err := validateNestedJSONFields(value); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func readRegularFile(path string) ([]byte, error) {
@@ -562,8 +590,16 @@ func parseNativeHooks(root string, raw json.RawMessage) ([]Hook, error) {
 	}
 	hooks := make([]Hook, 0, len(entries))
 	for _, entry := range entries {
-		if _, err := parseObject(entry); err != nil {
+		fields, err := parseObject(entry)
+		if err != nil {
 			return nil, err
+		}
+		for key := range fields {
+			switch key {
+			case "match", "sources", "command", "script":
+			default:
+				return nil, fmt.Errorf("unsupported hook field %q", key)
+			}
 		}
 		var h Hook
 		decoder := json.NewDecoder(bytes.NewReader(entry))

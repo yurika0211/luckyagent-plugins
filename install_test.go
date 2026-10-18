@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -251,7 +252,7 @@ for arg do
 done
 case "$operation" in
  clone) mkdir -p "$destination"; printf '%s' '{"name":"remote","version":"1.0.0"}' > "$destination/plugin.json";;
- rev-parse) printf '%s\n' 0123456789abcdef0123456789abcdef01234567;;
+ rev-parse) case "$destination" in refs/remotes/origin/*) exit 1;; esac; printf '%s\n' 0123456789abcdef0123456789abcdef01234567;;
  checkout) :;;
  *) exit 2;;
 esac
@@ -281,5 +282,107 @@ esac
 		if !strings.Contains(string(log), required) {
 			t.Errorf("Git operation lacks %q", required)
 		}
+	}
+}
+
+func TestGitBranchInstallUpdateAndTagAmbiguityWithRealLocalRemote(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("local HTTPS transport shim uses a POSIX script")
+	}
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Skip("git is unavailable")
+	}
+	fixture := t.TempDir()
+	remote, work := filepath.Join(fixture, "remote.git"), filepath.Join(fixture, "work")
+	git := func(args ...string) string {
+		t.Helper()
+		base := []string{"-c", "core.hooksPath=" + os.DevNull, "-c", "user.name=Plugin test", "-c", "user.email=plugin-test@example.invalid"}
+		command := exec.Command(realGit, append(base, args...)...)
+		output, err := command.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, output)
+		}
+		return strings.TrimSpace(string(output))
+	}
+	git("init", "--bare", remote)
+	git("init", "--initial-branch=main", work)
+	storeWrite(t, filepath.Join(work, "plugin.json"), `{"name":"branch-plugin","version":"1.0.0"}`)
+	git("-C", work, "add", ".")
+	git("-C", work, "commit", "-m", "main")
+	mainRevision := git("-C", work, "rev-parse", "HEAD")
+	git("-C", work, "checkout", "-b", "feature")
+	storeWrite(t, filepath.Join(work, "plugin.json"), `{"name":"branch-plugin","version":"1.1.0"}`)
+	git("-C", work, "add", ".")
+	git("-C", work, "commit", "-m", "feature")
+	firstRevision := git("-C", work, "rev-parse", "HEAD")
+	git("-C", work, "push", remote, "main", "feature")
+	git("--git-dir", remote, "symbolic-ref", "HEAD", "refs/heads/main")
+
+	// Keep the public install source HTTPS and all its validation intact, while
+	// mapping clone alone to a real local bare remote. No network is contacted;
+	// Git itself creates/fetches refs, resolves commits and checks out content.
+	shim := filepath.Join(fixture, "shim")
+	if err := os.Mkdir(shim, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	script := `#!/bin/sh
+set -eu
+clone=false
+for arg do
+  if test "$arg" = clone; then clone=true; fi
+  destination="$arg"
+done
+if test "$clone" = true; then
+  exec "$PLUGIN_REAL_GIT" -c core.hooksPath=/dev/null -c protocol.file.allow=always clone --no-checkout --no-recurse-submodules -- "$PLUGIN_LOCAL_REMOTE" "$destination"
+fi
+exec "$PLUGIN_REAL_GIT" "$@"
+`
+	if err := os.WriteFile(filepath.Join(shim, "git"), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PLUGIN_REAL_GIT", realGit)
+	t.Setenv("PLUGIN_LOCAL_REMOTE", remote)
+	t.Setenv("PATH", shim+string(os.PathListSeparator)+os.Getenv("PATH"))
+	m := storeManager(t)
+	installed, err := m.Install(context.Background(), "https://example.invalid/fixture.git", InstallOptions{Ref: "feature"})
+	if err != nil || installed.Entry.Revision != firstRevision || installed.Entry.Version != "1.1.0" {
+		t.Fatalf("nondefault branch install = %+v, %v", installed.Entry, err)
+	}
+	storeWrite(t, filepath.Join(work, "plugin.json"), `{"name":"branch-plugin","version":"1.2.0"}`)
+	git("-C", work, "add", ".")
+	git("-C", work, "commit", "-m", "updated feature")
+	secondRevision := git("-C", work, "rev-parse", "HEAD")
+	git("-C", work, "push", remote, "feature")
+	updated, err := m.Update(context.Background(), "branch-plugin", InstallOptions{})
+	if err != nil || updated.Entry.Revision != secondRevision || updated.Entry.Ref != "feature" || updated.Entry.Version != "1.2.0" || updated.Entry.Digest == installed.Entry.Digest {
+		t.Fatalf("nondefault branch update = %+v, %v", updated.Entry, err)
+	}
+	git("-C", work, "tag", "feature", mainRevision)
+	git("-C", work, "push", remote, "refs/tags/feature")
+	if _, err := m.Update(context.Background(), "branch-plugin", InstallOptions{}); err == nil || !strings.Contains(err.Error(), "both a tag and a branch") {
+		t.Fatalf("ambiguous branch/tag was not rejected: %v", err)
+	}
+	preserved, err := m.Get("branch-plugin")
+	if err != nil || preserved.Entry.Digest != updated.Entry.Digest {
+		t.Fatalf("ambiguous update changed prior install: %+v, %v", preserved.Entry, err)
+	}
+	for _, tc := range []struct{ ref, revision, version string }{
+		{"refs/heads/feature", secondRevision, "1.2.0"},
+		{"refs/tags/feature", mainRevision, "1.0.0"},
+		{secondRevision, secondRevision, "1.2.0"},
+	} {
+		resolved, err := storeManager(t).Install(context.Background(), "https://example.invalid/fixture.git", InstallOptions{Ref: tc.ref})
+		if err != nil || resolved.Entry.Revision != tc.revision || resolved.Entry.Version != tc.version {
+			t.Errorf("explicit ref %s = %+v, %v", tc.ref, resolved.Entry, err)
+		}
+	}
+	// A remote may publish a tag whose name is the exact hex of a different
+	// commit. That tag must not redirect an operator's pinned commit install.
+	git("-C", work, "tag", mainRevision, secondRevision)
+	git("-C", work, "push", remote, "refs/tags/"+mainRevision)
+	pinned, err := storeManager(t).Install(context.Background(), "https://example.invalid/fixture.git", InstallOptions{Ref: mainRevision})
+	if err != nil || pinned.Entry.Revision != mainRevision || pinned.Entry.Version != "1.0.0" {
+		t.Fatalf("full commit ID was shadowed by a same-named tag: %+v, %v", pinned.Entry, err)
 	}
 }

@@ -26,6 +26,16 @@ configuration keys. The installation index has independent schema version 1.
 An enabled plugin's hooks are explicit operator-authorized policy: they run
 even when the user's separate `hooks.enabled` flag is false. Disabled user hooks
 remain disabled. If plugin hooks are present, the merged runner fails closed.
+The current host's hook runner uses its own timeout and does not stop immediately
+when a chat is canceled. Rewritten tool arguments are checked against the turn
+policy again before execution.
+
+The host executes skill scripts on supported Unix platforms in a separate
+process group, cleaning up ordinary descendants on cancellation and completion.
+Windows script execution is currently rejected because process-tree cancellation
+has not been implemented there. Management and instruction-only plugins remain
+available. Execution trust is not an OS sandbox; a trusted executable must not
+be treated as safely confined by these lifecycle controls.
 
 Every runtime uses an immutable startup snapshot. Changes through another
 `lh plugin` process require runtime restart. Uninstall retains cached files;

@@ -17,7 +17,13 @@ repositories requiring those authentication mechanisms are not supported.
 Git clones do not recurse into submodules. Clone and checkout run with hooks
 disabled, only the HTTPS protocol allowed, and HTTP redirects disabled. The
 optional `Ref` selects a tag, branch or commit; the resolved commit is recorded
-as `Entry.Revision`, separately from the requested `Entry.Ref`. A directory source
+as `Entry.Revision`, separately from the requested `Entry.Ref`. Ordinary branch
+names resolve to the clone's `origin` remote-tracking branches, including branches
+other than the repository's default. If an unqualified name exists as both a tag
+and a branch, installation rejects the ambiguity; select `refs/tags/<name>` or
+`refs/heads/<name>` explicitly. A full commit object ID pins that exact commit;
+a same-named tag or branch cannot redirect it. Updates use the same resolution rules.
+A directory source
 does not accept `Ref`: its copied bytes are identified by the content digest.
 
 `Subdir` selects a directory inside the source. Absolute paths, `..`, Windows

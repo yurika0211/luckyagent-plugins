@@ -372,3 +372,21 @@ func TestExpandShellRootPreservesQuotes(t *testing.T) {
 		}
 	}
 }
+
+func TestReadRejectsNestedDuplicateAndNoncanonicalHookFields(t *testing.T) {
+	for name, declaration := range map[string]string{
+		"mcp environment": `"mcpServers":{"local":{"command":"node","env":{"POLICY":"safe","POLICY":"unsafe"}}}`,
+		"nested metadata": `"interface":{"nested":[{"name":"one","name":"two"}]}`,
+		"hook duplicate":  `"hooks":{"pre_tool_use":[{"command":"true","command":"false"}]}`,
+		"hook case alias": `"hooks":{"pre_tool_use":[{"command":"true","COMMAND":"false"}]}`,
+		"hook case field": `"hooks":{"pre_tool_use":[{"COMMAND":"true"}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			writeManifestFixture(t, root, "plugin.json", `{"name":"demo","version":"1.0.0",`+declaration+`}`)
+			if _, err := Read(root); err == nil {
+				t.Fatal("ambiguous executable JSON accepted")
+			}
+		})
+	}
+}

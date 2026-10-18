@@ -65,7 +65,10 @@ Minimum manifest:
 `plugin.json` at the root, `.codex-plugin/plugin.json` and
 `.claude-plugin/plugin.json` are supported entry points for the documented
 subset. This is not a claim of complete Codex/Claude Code compatibility.
-Unsupported executable surfaces fail validation instead of being ignored.
+Unsupported executable fields in manifests, MCP declarations and hook definitions
+fail package validation. Command/agent prompt execution-policy metadata is checked
+by the LuckyAgent host at startup; `Read` and `lh plugin validate` only validate
+packaging and preserve prompt contents, without enforcing that host policy.
 See [format](docs/format.md), [installation](docs/install.md),
 [CLI](docs/cli.md) and [capability boundaries](docs/architecture.md).
 

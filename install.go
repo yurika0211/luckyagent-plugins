@@ -23,7 +23,7 @@ const (
 	maxBundleFiles = 10000
 )
 
-var gitRevisionPattern = regexp.MustCompile(`^[a-fA-F0-9]{40,64}$`)
+var gitRevisionPattern = regexp.MustCompile(`^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})$`)
 var gitRefPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]*$`)
 
 func (m *Manager) Install(ctx context.Context, source string, options InstallOptions) (Installed, error) {
@@ -187,17 +187,9 @@ func resolveSource(ctx context.Context, source, ref, staging string) (path, reco
 		if _, err := runGit(ctx, "clone", "--no-checkout", "--no-recurse-submodules", "--", source, clone); err != nil {
 			return "", "", "", err
 		}
-		selectedRef := ref
-		if selectedRef == "" {
-			selectedRef = "HEAD"
-		}
-		output, err := runGit(ctx, "-C", clone, "rev-parse", "--verify", "--end-of-options", selectedRef+"^{commit}")
+		revision, err = resolveGitRevision(ctx, clone, ref)
 		if err != nil {
 			return "", "", "", err
-		}
-		revision = strings.TrimSpace(output)
-		if !gitRevisionPattern.MatchString(revision) {
-			return "", "", "", fmt.Errorf("Git returned an invalid resolved revision")
 		}
 		if _, err := runGit(ctx, "-C", clone, "checkout", "--detach", "--no-recurse-submodules", revision); err != nil {
 			return "", "", "", err
@@ -221,6 +213,66 @@ func resolveSource(ctx context.Context, source, ref, staging string) (path, reco
 		return "", "", "", fmt.Errorf("local plugin source must be a regular directory")
 	}
 	return abs, abs, "", nil
+}
+
+// A clone creates a local branch only for its default HEAD. Other branches are
+// remote-tracking refs, so resolve them explicitly rather than relying on Git's
+// abbreviated-name preference (which also silently prefers a colliding tag).
+func resolveGitRevision(ctx context.Context, clone, ref string) (string, error) {
+	if ref == "" || ref == "HEAD" {
+		return readGitCommit(ctx, clone, "HEAD")
+	}
+	if !gitRefPattern.MatchString(ref) || strings.Contains(ref, "..") || strings.HasSuffix(ref, "/") {
+		return "", fmt.Errorf("Git ref must be a tag, branch or commit name")
+	}
+	if gitRevisionPattern.MatchString(ref) {
+		revision, err := readGitCommit(ctx, clone, ref)
+		if err != nil {
+			return "", err
+		}
+		if !strings.EqualFold(revision, ref) {
+			return "", fmt.Errorf("requested Git commit ID did not resolve to that exact commit")
+		}
+		return revision, nil
+	}
+	if strings.HasPrefix(ref, "refs/heads/") {
+		return readGitCommit(ctx, clone, "refs/remotes/origin/"+strings.TrimPrefix(ref, "refs/heads/"))
+	}
+	if strings.HasPrefix(ref, "refs/") {
+		return readGitCommit(ctx, clone, ref)
+	}
+	tag, tagErr := readGitCommit(ctx, clone, "refs/tags/"+ref)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	branch, branchErr := readGitCommit(ctx, clone, "refs/remotes/origin/"+ref)
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if tagErr == nil && branchErr == nil {
+		return "", fmt.Errorf("Git ref %q names both a tag and a branch; use refs/tags/%s or refs/heads/%s", ref, ref, ref)
+	}
+	if tagErr == nil {
+		return tag, nil
+	}
+	if branchErr == nil {
+		return branch, nil
+	}
+	// Full/abbreviated commit IDs and explicit origin/<branch> refs retain
+	// their normal Git meaning, after tag/branch ambiguity has been rejected.
+	return readGitCommit(ctx, clone, ref)
+}
+
+func readGitCommit(ctx context.Context, clone, ref string) (string, error) {
+	output, err := runGit(ctx, "-C", clone, "-c", "core.warnAmbiguousRefs=false", "rev-parse", "--verify", "--end-of-options", ref+"^{commit}")
+	if err != nil {
+		return "", err
+	}
+	revision := strings.TrimSpace(output)
+	if !gitRevisionPattern.MatchString(revision) {
+		return "", fmt.Errorf("Git returned an invalid resolved revision")
+	}
+	return revision, nil
 }
 
 func validateGitSourceURL(source string) error {
