@@ -1,0 +1,8 @@
+{
+  "pre_tool_use": [
+    {
+      "match": ["file_delete"],
+      "script": "./scripts/guard.sh"
+    }
+  ]
+}

@@ -1,0 +1,5 @@
+{
+  "name": "delete-guard",
+  "version": "1.0.0",
+  "description": "Native Lucky hook example that blocks the file_delete tool"
+}

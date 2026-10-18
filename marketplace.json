@@ -1,0 +1,7 @@
+{
+  "name": "luckyagent-examples",
+  "plugins": [
+    {"name":"starter","description":"Code review skill, command and agent preset","source":"./examples/starter"},
+    {"name":"delete-guard","description":"Native tool hook example blocking file_delete","source":"./examples/delete-guard"}
+  ]
+}
