@@ -12,8 +12,7 @@ import (
 	"sync"
 )
 
-// ErrBusy means another mutation owns the installation lock. Locks are never
-// removed automatically: an interrupted install needs an operator to inspect it.
+// ErrBusy marks an active writer or an unrecognized lock needing inspection.
 var ErrBusy = errors.New("plugin manager is busy")
 
 // Manager stores immutable bundles and an atomically replaced installation index.
@@ -65,20 +64,71 @@ func ensureDirectory(path string) error {
 	return nil
 }
 
+const guardMarker = "guard-v1"
+
 func (m *Manager) lock() (func(), error) {
 	m.mu.Lock()
 	lock := filepath.Join(m.root, ".mutation.lock")
-	if err := os.Mkdir(lock, 0o700); err != nil {
+	guard, err := acquireGuard(filepath.Join(m.root, ".mutation.guard"))
+	if err != nil {
 		m.mu.Unlock()
-		if os.IsExist(err) {
+		if errors.Is(err, ErrBusy) {
 			return nil, ErrBusy
 		}
-		return nil, fmt.Errorf("lock plugin manager: %w", err)
+		return nil, fmt.Errorf("acquire plugin guard: %w", err)
+	}
+	release := func() {
+		if guard != nil {
+			_ = guard.Close()
+		}
+		m.mu.Unlock()
+	}
+	if guard != nil {
+		info, statErr := guard.Stat()
+		if statErr != nil || !info.Mode().IsRegular() {
+			release()
+			return nil, fmt.Errorf("invalid plugin guard")
+		}
+	}
+	marker := filepath.Join(lock, guardMarker)
+	if err := os.Mkdir(lock, 0700); err != nil {
+		if !os.IsExist(err) {
+			release()
+			return nil, fmt.Errorf("lock plugin manager: %w", err)
+		}
+		// A legacy owner creates an empty directory and holds no file handle.
+		// Only the exact marked layout can be reused while holding our OS guard.
+		if guard == nil || !interruptedMutation(lock) {
+			release()
+			return nil, ErrBusy
+		}
+	} else if guard != nil {
+		if err := os.Mkdir(marker, 0700); err != nil {
+			_ = os.Remove(lock)
+			release()
+			return nil, fmt.Errorf("mark plugin lock: %w", err)
+		}
 	}
 	return func() {
+		if guard != nil {
+			_ = os.Remove(marker)
+		}
 		_ = os.Remove(lock)
-		m.mu.Unlock()
+		release()
 	}, nil
+}
+
+func interruptedMutation(lock string) bool {
+	info, err := os.Lstat(lock)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return false
+	}
+	entries, err := os.ReadDir(lock)
+	if err != nil || len(entries) != 1 || entries[0].Name() != guardMarker || !entries[0].IsDir() || entries[0].Type()&os.ModeSymlink != 0 {
+		return false
+	}
+	children, err := os.ReadDir(filepath.Join(lock, guardMarker))
+	return err == nil && len(children) == 0
 }
 
 func (m *Manager) readIndex() (installationIndex, error) {
