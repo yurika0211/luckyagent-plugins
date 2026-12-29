@@ -72,8 +72,10 @@ type Installed struct {
 }
 
 type InstallOptions struct {
-	Ref     string
-	Subdir  string
-	Trust   bool
-	Replace bool
+	// ExpectedDigest optionally pins the complete reviewed bundle snapshot.
+	ExpectedDigest string
+	Ref            string
+	Subdir         string
+	Trust          bool
+	Replace        bool
 }

@@ -94,6 +94,12 @@ func Read(root string) (*Bundle, error) {
 	if err := loadHooks(bundle, fields["hooks"]); err != nil {
 		return nil, err
 	}
+	if requirement := manifest.Credential; requirement != nil && requirement.Permission == "tencent_map.read" {
+		if manifest.Name != "tencent-map" || len(bundle.MCPServers) != 0 || len(bundle.Hooks.PreToolUse) != 0 || len(bundle.Hooks.PostToolUse) != 0 ||
+			len(bundle.Skills) != 0 || len(bundle.Commands) != 0 || len(bundle.Agents) != 0 {
+			return nil, fmt.Errorf("Tencent Map needs a declarative host broker bundle without other contributions")
+		}
+	}
 	return bundle, nil
 }
 
