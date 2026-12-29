@@ -36,5 +36,9 @@ func (r *CredentialRequirement) UnmarshalJSON(b []byte) error {
 		r.Service == "tencent-map" && r.Scope == "tencent-map" && r.Purpose == "maps-read" {
 		return nil
 	}
+	if r.Kind == "managed_mail" && r.Permission == "netease_mail.read" && r.Field == "client_code" &&
+		r.Service == "netease-mail" && r.Scope == "netease-mail" && r.Purpose == "inbox-read" {
+		return nil
+	}
 	return errors.New("unsupported broker operation")
 }
