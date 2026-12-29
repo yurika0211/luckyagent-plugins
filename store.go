@@ -18,8 +18,11 @@ var ErrBusy = errors.New("plugin manager is busy")
 // Manager stores immutable bundles and an atomically replaced installation index.
 // It never starts a bundle's commands, hooks or MCP servers.
 type Manager struct {
-	root string
-	mu   sync.Mutex
+	root        string
+	mu          sync.Mutex
+	hostCatalog bool
+	apiMapOnly  bool
+	apiMap      *Manager
 }
 
 type installationIndex struct {
@@ -216,17 +219,33 @@ func (m *Manager) List() ([]Installed, error) {
 	}
 	out := make([]Installed, 0, len(index.Entries))
 	for _, entry := range index.Entries {
+		if m.apiMap != nil && entry.Name == tencentMapName {
+			continue
+		}
+		if m.apiMapOnly && entry.Name != tencentMapName {
+			return nil, fmt.Errorf("unexpected entry in Tencent Map API catalog")
+		}
 		installed, err := m.inspect(entry)
 		if err != nil {
 			installed = Installed{Entry: entry, Error: err.Error()}
 		}
 		out = append(out, installed)
 	}
+	if m.apiMap != nil {
+		selected, err := m.apiMap.List()
+		if err != nil {
+			selected = []Installed{{Entry: Entry{Name: tencentMapName}, Error: "Tencent Map API catalog is unreadable"}}
+		}
+		out = append(out, selected...)
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Entry.Name < out[j].Entry.Name })
 	return out, nil
 }
 
 func (m *Manager) Get(name string) (Installed, error) {
+	if catalog := m.catalogFor(name); catalog != m {
+		return catalog.Get(name)
+	}
 	if err := validateName(name); err != nil {
 		return Installed{}, err
 	}
@@ -262,6 +281,9 @@ func (m *Manager) inspect(entry Entry) (Installed, error) {
 	if bundle.Manifest.Name != entry.Name || bundle.Manifest.Version != entry.Version {
 		return out, fmt.Errorf("plugin %q manifest does not match the installation index", entry.Name)
 	}
+	if err := m.validateCatalogBundle(bundle); err != nil {
+		return out, err
+	}
 	if entry.Enabled && executableBundle(bundle) && !entry.Trusted {
 		return out, fmt.Errorf("plugin %q has executable components without explicit trust", entry.Name)
 	}
@@ -294,6 +316,9 @@ func executableBundle(bundle *Bundle) bool {
 }
 
 func (m *Manager) Enable(name string, enabled bool) error {
+	if catalog := m.catalogFor(name); catalog != m {
+		return catalog.Enable(name, enabled)
+	}
 	if err := validateName(name); err != nil {
 		return err
 	}
@@ -327,6 +352,9 @@ func (m *Manager) Enable(name string, enabled bool) error {
 }
 
 func (m *Manager) Remove(name string) error {
+	if catalog := m.catalogFor(name); catalog != m {
+		return catalog.Remove(name)
+	}
 	if err := validateName(name); err != nil {
 		return err
 	}
