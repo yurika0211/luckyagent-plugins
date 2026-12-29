@@ -3,9 +3,10 @@
 package plugins
 
 type Manifest struct {
-	Name        string `json:"name"`
-	Version     string `json:"version"`
-	Description string `json:"description,omitempty"`
+	Credential  *CredentialRequirement `json:"credential_requirement,omitempty"`
+	Name        string                 `json:"name"`
+	Version     string                 `json:"version"`
+	Description string                 `json:"description,omitempty"`
 }
 
 type Prompt struct {

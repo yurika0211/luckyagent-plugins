@@ -207,7 +207,7 @@ func validateManifestFields(fields map[string]json.RawMessage) error {
 	// are rejected because they may describe execution capabilities we do not
 	// implement; accepting them would falsely promise compatibility.
 	known := map[string]bool{}
-	for _, name := range []string{"name", "version", "description", "author", "authors", "homepage", "repository", "license", "keywords", "category", "displayName", "interface", "skills", "commands", "agents", "hooks", "mcpServers", "mcp_servers"} {
+	for _, name := range []string{"name", "version", "description", "author", "authors", "homepage", "repository", "license", "keywords", "category", "displayName", "interface", "credential_requirement", "skills", "commands", "agents", "hooks", "mcpServers", "mcp_servers"} {
 		known[name] = true
 	}
 	for _, name := range sortedKeys(fields) {
