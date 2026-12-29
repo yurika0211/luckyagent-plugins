@@ -100,6 +100,9 @@ func Read(root string) (*Bundle, error) {
 			return nil, fmt.Errorf("Managed service needs a declarative host broker bundle without other contributions")
 		}
 	}
+	if err := validateGoogleReadBundle(bundle, fields); err != nil {
+		return nil, err
+	}
 	return bundle, nil
 }
 
