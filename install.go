@@ -50,7 +50,7 @@ func (m *Manager) Install(ctx context.Context, source string, options InstallOpt
 // Update resolves the stored source again. Trust is always supplied for this
 // operation; an older digest's trust is never transferred to replacement bytes.
 func (m *Manager) Update(ctx context.Context, name string, options InstallOptions) (Installed, error) {
-	if m.apiMap != nil && name == tencentMapName {
+	if options.TencentMapAPI || (m.apiMap != nil && name == tencentMapName) {
 		return Installed{}, fmt.Errorf("replace the Tencent Map API bundle through a reviewed host installation")
 	}
 	if err := validateName(name); err != nil {
@@ -148,6 +148,9 @@ func (m *Manager) install(ctx context.Context, source string, options InstallOpt
 	}
 	if expectedName != "" && existingIndex >= 0 && !index.Entries[existingIndex].Enabled {
 		entry.Enabled = false
+	}
+	if err := m.verifyPrivateCatalog(); err != nil {
+		return Installed{}, err
 	}
 	parent := filepath.Join(m.root, "bundles", name)
 	if err := ensureDirectory(filepath.Join(m.root, "bundles")); err != nil {

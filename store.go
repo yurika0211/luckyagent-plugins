@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,11 +19,11 @@ var ErrBusy = errors.New("plugin manager is busy")
 // Manager stores immutable bundles and an atomically replaced installation index.
 // It never starts a bundle's commands, hooks or MCP servers.
 type Manager struct {
-	root        string
-	mu          sync.Mutex
-	hostCatalog bool
-	apiMapOnly  bool
-	apiMap      *Manager
+	root            string
+	mu              sync.Mutex
+	hostCatalog     bool
+	privateIdentity *[3]os.FileInfo
+	apiMap          *Manager
 }
 
 type installationIndex struct {
@@ -71,6 +72,10 @@ const guardMarker = "guard-v1"
 
 func (m *Manager) lock() (func(), error) {
 	m.mu.Lock()
+	if err := m.verifyPrivateCatalog(); err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
 	lock := filepath.Join(m.root, ".mutation.lock")
 	guard, err := acquireGuard(filepath.Join(m.root, ".mutation.guard"))
 	if err != nil {
@@ -134,10 +139,34 @@ func interruptedMutation(lock string) bool {
 	return err == nil && len(children) == 0
 }
 
+// Keep index I/O, including the final atomic rename, relative to one opened
+// directory. A displaced private catalog cannot redirect publication to QQ.
+func (m *Manager) openIndexRoot() (*os.Root, error) {
+	if err := m.verifyPrivateCatalog(); err != nil {
+		return nil, err
+	}
+	dir, err := os.OpenRoot(m.root)
+	if err != nil {
+		return nil, err
+	}
+	if m.privateIdentity != nil {
+		info, err := dir.Stat(".")
+		if err != nil || !os.SameFile(info, m.privateIdentity[1]) {
+			dir.Close()
+			return nil, fmt.Errorf("Tencent Map API catalog identity changed")
+		}
+	}
+	return dir, nil
+}
+
 func (m *Manager) readIndex() (installationIndex, error) {
 	index := installationIndex{Version: 1, Entries: []Entry{}}
-	path := filepath.Join(m.root, "index.json")
-	info, err := os.Lstat(path)
+	dir, err := m.openIndexRoot()
+	if err != nil {
+		return index, err
+	}
+	defer dir.Close()
+	info, err := dir.Lstat("index.json")
 	if os.IsNotExist(err) {
 		return index, nil
 	}
@@ -147,11 +176,14 @@ func (m *Manager) readIndex() (installationIndex, error) {
 	if !info.Mode().IsRegular() || info.Size() > 8<<20 {
 		return index, fmt.Errorf("plugin index must be a regular file smaller than 8 MiB")
 	}
-	file, err := os.Open(path)
+	file, err := dir.Open("index.json")
 	if err != nil {
 		return index, fmt.Errorf("read plugin index: %w", err)
 	}
 	defer file.Close()
+	if actual, err := file.Stat(); err != nil || !os.SameFile(info, actual) {
+		return index, fmt.Errorf("plugin index changed while opening")
+	}
 	decoder := json.NewDecoder(io.LimitReader(file, (8<<20)+1))
 	if err := decoder.Decode(&index); err != nil {
 		return index, fmt.Errorf("parse plugin index: %w", err)
@@ -165,6 +197,9 @@ func (m *Manager) readIndex() (installationIndex, error) {
 	}
 	seen := make(map[string]bool, len(index.Entries))
 	for _, entry := range index.Entries {
+		if m.privateIdentity != nil && entry.Name != tencentMapName {
+			return index, fmt.Errorf("unexpected entry in Tencent Map API catalog")
+		}
 		if seen[entry.Name] {
 			return index, fmt.Errorf("duplicate plugin index entry %q", entry.Name)
 		}
@@ -183,12 +218,17 @@ func (m *Manager) writeIndex(index installationIndex) error {
 	if len(data)+1 > 8<<20 {
 		return fmt.Errorf("plugin index exceeds 8 MiB")
 	}
-	file, err := os.CreateTemp(m.root, ".index-*.json")
+	dir, err := m.openIndexRoot()
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	path := ".index-" + rand.Text() + ".json"
+	file, err := dir.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return fmt.Errorf("stage plugin index: %w", err)
 	}
-	path := file.Name()
-	defer os.Remove(path)
+	defer dir.Remove(path)
 	if err := file.Chmod(0o600); err != nil {
 		file.Close()
 		return err
@@ -204,7 +244,7 @@ func (m *Manager) writeIndex(index installationIndex) error {
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("close plugin index: %w", err)
 	}
-	if err := os.Rename(path, filepath.Join(m.root, "index.json")); err != nil {
+	if err := dir.Rename(path, "index.json"); err != nil {
 		return fmt.Errorf("replace plugin index: %w", err)
 	}
 	return nil
@@ -221,9 +261,6 @@ func (m *Manager) List() ([]Installed, error) {
 	for _, entry := range index.Entries {
 		if m.apiMap != nil && entry.Name == tencentMapName {
 			continue
-		}
-		if m.apiMapOnly && entry.Name != tencentMapName {
-			return nil, fmt.Errorf("unexpected entry in Tencent Map API catalog")
 		}
 		installed, err := m.inspect(entry)
 		if err != nil {

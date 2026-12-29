@@ -45,20 +45,25 @@ func NewHostManager(home string) (*Manager, error) {
 		return nil, fmt.Errorf("resolve private catalog home: %w", err)
 	}
 	privateRoot := TencentMapAPIRoot(resolved)
-	for _, dir := range []string{filepath.Dir(privateRoot), privateRoot, filepath.Join(privateRoot, "bundles")} {
+	var identity [3]os.FileInfo
+	for i, dir := range privateDirs(privateRoot) {
 		if err := ensureDirectory(dir); err != nil {
 			return nil, err
 		}
 		info, err := os.Lstat(dir)
-		if err != nil || !info.IsDir() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+		if err != nil || !privateDirectory(info) {
 			return nil, fmt.Errorf("Tencent Map API catalog requires private directories")
 		}
+		identity[i] = info
 	}
 	manager.apiMap, err = NewManager(privateRoot)
 	if err != nil {
 		return nil, err
 	}
-	manager.apiMap.apiMapOnly = true
+	manager.apiMap.privateIdentity = &identity
+	if manager.apiMap.root != privateRoot || manager.apiMap.verifyPrivateCatalog() != nil {
+		return nil, fmt.Errorf("Tencent Map API catalog changed during selection")
+	}
 	return manager, nil
 }
 
@@ -78,7 +83,7 @@ func (m *Manager) catalogFor(name string) *Manager {
 }
 
 func (m *Manager) validateCatalogBundle(bundle *Bundle) error {
-	if m.apiMapOnly && !tencentMapBrokerBundle(bundle) {
+	if m.privateIdentity != nil && !tencentMapBrokerBundle(bundle) {
 		return fmt.Errorf("Tencent Map API catalog accepts only the declarative Tencent Map broker")
 	}
 	if m.apiMap != nil && bundle.Manifest.Name == tencentMapName {
@@ -86,6 +91,29 @@ func (m *Manager) validateCatalogBundle(bundle *Bundle) error {
 	}
 	if m.hostCatalog && tencentMapBrokerBundle(bundle) {
 		return fmt.Errorf("install the Tencent Map broker in the API-only catalog with a reviewed digest")
+	}
+	return nil
+}
+
+func privateDirs(root string) [3]string {
+	return [3]string{filepath.Dir(root), root, filepath.Join(root, "bundles")}
+}
+
+func privateDirectory(info os.FileInfo) bool {
+	return info.IsDir() && (runtime.GOOS == "windows" || info.Mode().Perm()&0077 == 0)
+}
+
+// A retained manager must not acquire another catalog's guard or follow a
+// directory replacement. A new host selection is required after relocation.
+func (m *Manager) verifyPrivateCatalog() error {
+	if m.privateIdentity == nil {
+		return nil
+	}
+	for i, path := range privateDirs(m.root) {
+		current, err := os.Lstat(path)
+		if err != nil || !privateDirectory(current) || !os.SameFile(current, m.privateIdentity[i]) {
+			return fmt.Errorf("Tencent Map API catalog directory changed")
+		}
 	}
 	return nil
 }

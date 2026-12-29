@@ -119,3 +119,111 @@ func TestTencentMapAPICatalogRejectsAliasedIndexRoot(t *testing.T) {
 		t.Fatal("accepted an aliased private catalog")
 	}
 }
+
+func TestTencentMapCatalogRejectsMixedIndex(t *testing.T) {
+	t.Setenv(TencentMapCatalogEnv, "api")
+	home := t.TempDir()
+	api, err := NewHostManager(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	reviewer, err := NewManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := reviewer.Install(ctx, "examples/tencent-map", InstallOptions{Trust: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := InstallOptions{Trust: true, TencentMapAPI: true, ExpectedDigest: review.Entry.Digest, Replace: true}
+	if _, err := api.Install(ctx, "examples/tencent-map", opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := api.Install(ctx, "examples/starter", InstallOptions{Trust: true}); err != nil {
+		t.Fatal(err)
+	}
+	idx, err := api.apiMap.readIndex()
+	if err != nil {
+		t.Fatal(err)
+	}
+	idx.Entries = append(idx.Entries, Entry{Name: "starter"})
+	if err := api.apiMap.writeIndex(idx); err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(TencentMapAPIRoot(home), "index.json")
+	before, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := api.List()
+	if err != nil || len(items) != 2 || items[0].Entry.Name != "starter" || items[0].Error != "" || items[1].Error == "" {
+		t.Fatal("mixed catalog did not quarantine only Tencent Map")
+	}
+	if _, err := api.Get(tencentMapName); err == nil {
+		t.Error("resolved a grant from a mixed private index")
+	}
+	if _, err := api.Install(ctx, "examples/tencent-map", opts); err == nil {
+		t.Error("updated a mixed private index")
+	}
+	if err := api.Enable(tencentMapName, false); err == nil {
+		t.Error("disabled in a mixed private index")
+	}
+	if err := api.Remove(tencentMapName); err == nil {
+		t.Error("removed from a mixed private index")
+	}
+	if data, err := os.ReadFile(file); err != nil || !bytes.Equal(before, data) {
+		t.Error("mixed index was modified")
+	}
+}
+
+func TestTencentMapCatalogRejectsStaleManager(t *testing.T) {
+	t.Setenv(TencentMapCatalogEnv, "api")
+	home := t.TempDir()
+	api, err := NewHostManager(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := TencentMapAPIRoot(home)
+	if err := os.Rename(dir, dir+".previous"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(api.Root(), dir); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	if err := api.writeIndex(installationIndex{Entries: []Entry{{Name: tencentMapName, Enabled: true}}}); err != nil {
+		t.Fatal(err)
+	}
+	shared := filepath.Join(api.Root(), "index.json")
+	before, err := os.ReadFile(shared)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := api.Enable(tencentMapName, false); err == nil {
+		t.Error("stale manager disabled a shared entry")
+	}
+	if err := api.Remove(tencentMapName); err == nil {
+		t.Error("stale manager removed a shared entry")
+	}
+	if data, err := os.ReadFile(shared); err != nil || !bytes.Equal(before, data) {
+		t.Error("stale manager modified the shared catalog")
+	}
+	if _, err := os.Lstat(filepath.Join(api.Root(), ".mutation.guard")); !os.IsNotExist(err) {
+		t.Error("stale manager acquired a shared guard")
+	}
+}
+
+func TestTencentMapCatalogDisallowsPrivateFlagOnUpdate(t *testing.T) {
+	t.Setenv(TencentMapCatalogEnv, "")
+	shared, err := NewHostManager(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	if _, err := shared.Install(ctx, "examples/starter", InstallOptions{Trust: true}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := shared.Update(ctx, "starter", InstallOptions{TencentMapAPI: true, Trust: true}); err == nil {
+		t.Fatal("private update flag was ignored")
+	}
+}
