@@ -29,8 +29,12 @@ func (r *CredentialRequirement) UnmarshalJSON(b []byte) error {
 			return errors.New("invalid credential requirement field")
 		}
 	}
-	if r.Kind != "managed_http" || r.Permission != "http.read_status" || (r.Field != "access_token" && r.Field != "api_key") {
-		return errors.New("unsupported broker operation")
+	if r.Kind == "managed_http" && r.Permission == "http.read_status" && (r.Field == "access_token" || r.Field == "api_key") {
+		return nil
 	}
-	return nil
+	if r.Kind == "managed_http" && r.Permission == "tencent_map.read" && r.Field == "api_key" &&
+		r.Service == "tencent-map" && r.Scope == "tencent-map" && r.Purpose == "maps-read" {
+		return nil
+	}
+	return errors.New("unsupported broker operation")
 }

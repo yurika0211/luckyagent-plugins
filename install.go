@@ -119,6 +119,9 @@ func (m *Manager) install(ctx context.Context, source string, options InstallOpt
 	if err != nil {
 		return Installed{}, err
 	}
+	if options.ExpectedDigest != "" && digest != options.ExpectedDigest {
+		return Installed{}, fmt.Errorf("plugin snapshot does not match the reviewed digest")
+	}
 	entry := Entry{
 		Name: name, Version: bundle.Manifest.Version, Source: recordedSource,
 		Revision: revision, Ref: options.Ref, Subdir: options.Subdir, Digest: digest,

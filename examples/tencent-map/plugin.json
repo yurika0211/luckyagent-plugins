@@ -1,0 +1,15 @@
+{
+  "name": "tencent-map",
+  "version": "0.2.0",
+  "description": "腾讯位置服务。地理编码、地点、路线、距离、行政区、天气、静态地图和坐标转换通过 LuckyAgent 宿主的只读凭据代理执行。",
+  "license": "MIT",
+  "keywords": ["腾讯地图", "地点", "路线", "地图", "geocode"],
+  "credential_requirement": {
+    "kind": "managed_http",
+    "service": "tencent-map",
+    "field": "api_key",
+    "scope": "tencent-map",
+    "purpose": "maps-read",
+    "permission": "tencent_map.read"
+  }
+}
