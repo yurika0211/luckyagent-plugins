@@ -290,7 +290,7 @@ func (m *Manager) bundlePath(entry Entry) (string, error) {
 }
 
 func executableBundle(bundle *Bundle) bool {
-	return len(bundle.MCPServers) != 0 || len(bundle.Hooks.PreToolUse) != 0 || len(bundle.Hooks.PostToolUse) != 0
+	return bundle.Manifest.Credential != nil || len(bundle.MCPServers) != 0 || len(bundle.Hooks.PreToolUse) != 0 || len(bundle.Hooks.PostToolUse) != 0
 }
 
 func (m *Manager) Enable(name string, enabled bool) error {
