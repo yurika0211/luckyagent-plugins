@@ -29,6 +29,16 @@ func (r *CredentialRequirement) UnmarshalJSON(b []byte) error {
 			return errors.New("invalid credential requirement field")
 		}
 	}
+	// Reserved Google identities must never fall through to generic HTTP.
+	if want, ok := googleReadRequirement(r.Service); ok {
+		if *r != want {
+			return errors.New("invalid Google read operation")
+		}
+		return nil
+	}
+	if _, ok := googleReadRequirement(r.Scope); ok {
+		return errors.New("reserved Google broker scope")
+	}
 	if r.Kind == "managed_http" && r.Permission == "http.read_status" && (r.Field == "access_token" || r.Field == "api_key") {
 		return nil
 	}
