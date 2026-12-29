@@ -72,6 +72,8 @@ type Installed struct {
 }
 
 type InstallOptions struct {
+	// TencentMapAPI opts into the API-only catalog. This is a host CLI action.
+	TencentMapAPI bool
 	// ExpectedDigest optionally pins the complete reviewed bundle snapshot.
 	ExpectedDigest string
 	Ref            string

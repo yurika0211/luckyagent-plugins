@@ -1,6 +1,7 @@
 package plugins
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,8 +19,12 @@ var ErrBusy = errors.New("plugin manager is busy")
 // Manager stores immutable bundles and an atomically replaced installation index.
 // It never starts a bundle's commands, hooks or MCP servers.
 type Manager struct {
-	root string
-	mu   sync.Mutex
+	root            string
+	mu              sync.Mutex
+	hostCatalog     bool
+	privateIdentity *[3]os.FileInfo
+	missing         bool
+	apiMap          *Manager
 }
 
 type installationIndex struct {
@@ -68,6 +73,10 @@ const guardMarker = "guard-v1"
 
 func (m *Manager) lock() (func(), error) {
 	m.mu.Lock()
+	if err := m.verifyPrivateCatalog(); err != nil {
+		m.mu.Unlock()
+		return nil, err
+	}
 	lock := filepath.Join(m.root, ".mutation.lock")
 	guard, err := acquireGuard(filepath.Join(m.root, ".mutation.guard"))
 	if err != nil {
@@ -131,10 +140,37 @@ func interruptedMutation(lock string) bool {
 	return err == nil && len(children) == 0
 }
 
+// Keep index I/O, including the final atomic rename, relative to one opened
+// directory. A displaced private catalog cannot redirect publication to QQ.
+func (m *Manager) openIndexRoot() (*os.Root, error) {
+	if err := m.verifyPrivateCatalog(); err != nil {
+		return nil, err
+	}
+	dir, err := os.OpenRoot(m.root)
+	if err != nil {
+		return nil, err
+	}
+	if m.privateIdentity != nil {
+		info, err := dir.Stat(".")
+		if err != nil || !os.SameFile(info, m.privateIdentity[1]) {
+			dir.Close()
+			return nil, fmt.Errorf("Tencent Map API catalog identity changed")
+		}
+	}
+	return dir, nil
+}
+
 func (m *Manager) readIndex() (installationIndex, error) {
 	index := installationIndex{Version: 1, Entries: []Entry{}}
-	path := filepath.Join(m.root, "index.json")
-	info, err := os.Lstat(path)
+	if m.missing {
+		return index, nil
+	}
+	dir, err := m.openIndexRoot()
+	if err != nil {
+		return index, err
+	}
+	defer dir.Close()
+	info, err := dir.Lstat("index.json")
 	if os.IsNotExist(err) {
 		return index, nil
 	}
@@ -144,11 +180,14 @@ func (m *Manager) readIndex() (installationIndex, error) {
 	if !info.Mode().IsRegular() || info.Size() > 8<<20 {
 		return index, fmt.Errorf("plugin index must be a regular file smaller than 8 MiB")
 	}
-	file, err := os.Open(path)
+	file, err := dir.Open("index.json")
 	if err != nil {
 		return index, fmt.Errorf("read plugin index: %w", err)
 	}
 	defer file.Close()
+	if actual, err := file.Stat(); err != nil || !os.SameFile(info, actual) {
+		return index, fmt.Errorf("plugin index changed while opening")
+	}
 	decoder := json.NewDecoder(io.LimitReader(file, (8<<20)+1))
 	if err := decoder.Decode(&index); err != nil {
 		return index, fmt.Errorf("parse plugin index: %w", err)
@@ -162,6 +201,9 @@ func (m *Manager) readIndex() (installationIndex, error) {
 	}
 	seen := make(map[string]bool, len(index.Entries))
 	for _, entry := range index.Entries {
+		if m.privateIdentity != nil && entry.Name != tencentMapName {
+			return index, fmt.Errorf("unexpected entry in Tencent Map API catalog")
+		}
 		if seen[entry.Name] {
 			return index, fmt.Errorf("duplicate plugin index entry %q", entry.Name)
 		}
@@ -180,12 +222,17 @@ func (m *Manager) writeIndex(index installationIndex) error {
 	if len(data)+1 > 8<<20 {
 		return fmt.Errorf("plugin index exceeds 8 MiB")
 	}
-	file, err := os.CreateTemp(m.root, ".index-*.json")
+	dir, err := m.openIndexRoot()
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	path := ".index-" + rand.Text() + ".json"
+	file, err := dir.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return fmt.Errorf("stage plugin index: %w", err)
 	}
-	path := file.Name()
-	defer os.Remove(path)
+	defer dir.Remove(path)
 	if err := file.Chmod(0o600); err != nil {
 		file.Close()
 		return err
@@ -201,7 +248,7 @@ func (m *Manager) writeIndex(index installationIndex) error {
 	if err := file.Close(); err != nil {
 		return fmt.Errorf("close plugin index: %w", err)
 	}
-	if err := os.Rename(path, filepath.Join(m.root, "index.json")); err != nil {
+	if err := dir.Rename(path, "index.json"); err != nil {
 		return fmt.Errorf("replace plugin index: %w", err)
 	}
 	return nil
@@ -216,17 +263,30 @@ func (m *Manager) List() ([]Installed, error) {
 	}
 	out := make([]Installed, 0, len(index.Entries))
 	for _, entry := range index.Entries {
+		if m.apiMap != nil && entry.Name == tencentMapName {
+			continue
+		}
 		installed, err := m.inspect(entry)
 		if err != nil {
 			installed = Installed{Entry: entry, Error: err.Error()}
 		}
 		out = append(out, installed)
 	}
+	if m.apiMap != nil {
+		selected, err := m.apiMap.List()
+		if err != nil {
+			selected = []Installed{{Entry: Entry{Name: tencentMapName}, Error: "Tencent Map API catalog is unreadable"}}
+		}
+		out = append(out, selected...)
+	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Entry.Name < out[j].Entry.Name })
 	return out, nil
 }
 
 func (m *Manager) Get(name string) (Installed, error) {
+	if catalog := m.catalogFor(name); catalog != m {
+		return catalog.Get(name)
+	}
 	if err := validateName(name); err != nil {
 		return Installed{}, err
 	}
@@ -262,6 +322,9 @@ func (m *Manager) inspect(entry Entry) (Installed, error) {
 	if bundle.Manifest.Name != entry.Name || bundle.Manifest.Version != entry.Version {
 		return out, fmt.Errorf("plugin %q manifest does not match the installation index", entry.Name)
 	}
+	if err := m.validateCatalogBundle(bundle); err != nil {
+		return out, err
+	}
 	if entry.Enabled && executableBundle(bundle) && !entry.Trusted {
 		return out, fmt.Errorf("plugin %q has executable components without explicit trust", entry.Name)
 	}
@@ -294,6 +357,9 @@ func executableBundle(bundle *Bundle) bool {
 }
 
 func (m *Manager) Enable(name string, enabled bool) error {
+	if catalog := m.catalogFor(name); catalog != m {
+		return catalog.Enable(name, enabled)
+	}
 	if err := validateName(name); err != nil {
 		return err
 	}
@@ -327,6 +393,9 @@ func (m *Manager) Enable(name string, enabled bool) error {
 }
 
 func (m *Manager) Remove(name string) error {
+	if catalog := m.catalogFor(name); catalog != m {
+		return catalog.Remove(name)
+	}
 	if err := validateName(name); err != nil {
 		return err
 	}

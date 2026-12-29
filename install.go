@@ -27,6 +27,18 @@ var gitRevisionPattern = regexp.MustCompile(`^(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64}
 var gitRefPattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._/-]*$`)
 
 func (m *Manager) Install(ctx context.Context, source string, options InstallOptions) (Installed, error) {
+	if options.TencentMapAPI {
+		if m.apiMap == nil || !options.Trust || len(options.ExpectedDigest) != 64 ||
+			strings.Trim(options.ExpectedDigest, "0123456789abcdef") != "" {
+			return Installed{}, fmt.Errorf("Tencent Map API installation requires the selected catalog, explicit trust and reviewed digest")
+		}
+		unlock, err := m.apiMap.lock()
+		if err != nil {
+			return Installed{}, err
+		}
+		defer unlock()
+		return m.apiMap.install(ctx, source, options, tencentMapName)
+	}
 	unlock, err := m.lock()
 	if err != nil {
 		return Installed{}, err
@@ -38,6 +50,9 @@ func (m *Manager) Install(ctx context.Context, source string, options InstallOpt
 // Update resolves the stored source again. Trust is always supplied for this
 // operation; an older digest's trust is never transferred to replacement bytes.
 func (m *Manager) Update(ctx context.Context, name string, options InstallOptions) (Installed, error) {
+	if options.TencentMapAPI || (m.apiMap != nil && name == tencentMapName) {
+		return Installed{}, fmt.Errorf("replace the Tencent Map API bundle through a reviewed host installation")
+	}
 	if err := validateName(name); err != nil {
 		return Installed{}, err
 	}
@@ -105,6 +120,9 @@ func (m *Manager) install(ctx context.Context, source string, options InstallOpt
 	if expectedName != "" && name != expectedName {
 		return Installed{}, fmt.Errorf("updated plugin name %q differs from installed name %q", name, expectedName)
 	}
+	if err := m.validateCatalogBundle(bundle); err != nil {
+		return Installed{}, err
+	}
 	existingIndex := -1
 	for i, entry := range index.Entries {
 		if entry.Name == name {
@@ -130,6 +148,9 @@ func (m *Manager) install(ctx context.Context, source string, options InstallOpt
 	}
 	if expectedName != "" && existingIndex >= 0 && !index.Entries[existingIndex].Enabled {
 		entry.Enabled = false
+	}
+	if err := m.verifyPrivateCatalog(); err != nil {
+		return Installed{}, err
 	}
 	parent := filepath.Join(m.root, "bundles", name)
 	if err := ensureDirectory(filepath.Join(m.root, "bundles")); err != nil {
