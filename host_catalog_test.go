@@ -227,3 +227,30 @@ func TestTencentMapCatalogDisallowsPrivateFlagOnUpdate(t *testing.T) {
 		t.Fatal("private update flag was ignored")
 	}
 }
+
+func TestTencentMapExistingCatalogDoesNotProvisionStorage(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv(TencentMapCatalogEnv, "api")
+	shared := filepath.Join(home, "plugins")
+	if err := os.Mkdir(shared, 0700); err != nil {
+		t.Fatal(err)
+	}
+	view, err := OpenHostManager(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if items, err := view.List(); err != nil || len(items) != 0 {
+		t.Fatalf("uninstalled catalog: %v", err)
+	}
+	if _, err := view.Get(tencentMapName); err == nil {
+		t.Fatal("resolved an absent installation")
+	}
+	if err := view.Remove(tencentMapName); err == nil {
+		t.Fatal("missing installation was writable")
+	}
+	for _, path := range []string{filepath.Join(shared, "bundles"), filepath.Join(home, "runtime")} {
+		if _, err := os.Lstat(path); !os.IsNotExist(err) {
+			t.Fatal("catalog lookup created storage")
+		}
+	}
+}

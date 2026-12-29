@@ -25,6 +25,17 @@ func UsesTencentMapAPICatalog() bool {
 // explicitly configured for it. Neither plugin manifests nor request inputs
 // can select a catalog or inject a path.
 func NewHostManager(home string) (*Manager, error) {
+	return hostManager(home, true)
+}
+
+// OpenHostManager selects existing installations without creating storage
+// during Agent construction or grant resolution. Only the provisioning manager
+// may provision a missing API catalog.
+func OpenHostManager(home string) (*Manager, error) {
+	return hostManager(home, false)
+}
+
+func hostManager(home string, create bool) (*Manager, error) {
 	if !filepath.IsAbs(home) {
 		return nil, fmt.Errorf("plugin runtime home must be absolute")
 	}
@@ -32,9 +43,27 @@ func NewHostManager(home string) (*Manager, error) {
 	if profile != "" && profile != "api" {
 		return nil, fmt.Errorf("invalid Tencent Map catalog selection")
 	}
-	manager, err := NewManager(filepath.Join(home, "plugins"))
-	if err != nil {
-		return nil, err
+	shared := filepath.Join(home, "plugins")
+	var manager *Manager
+	if create {
+		var err error
+		manager, err = NewManager(shared)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		info, err := os.Lstat(shared)
+		if err != nil {
+			return nil, err
+		}
+		if !info.IsDir() {
+			return nil, fmt.Errorf("invalid shared plugin directory")
+		}
+		resolved, err := filepath.EvalSymlinks(shared)
+		if err != nil {
+			return nil, err
+		}
+		manager = &Manager{root: resolved}
 	}
 	manager.hostCatalog = true
 	if profile == "" {
@@ -45,24 +74,28 @@ func NewHostManager(home string) (*Manager, error) {
 		return nil, fmt.Errorf("resolve private catalog home: %w", err)
 	}
 	privateRoot := TencentMapAPIRoot(resolved)
-	var identity [3]os.FileInfo
+	// An unavailable private slot still shadows the legacy installation.
+	// Do not suppress unrelated shared plugins when reading this catalog.
+	private := &Manager{root: privateRoot, privateIdentity: new([3]os.FileInfo)}
+	manager.apiMap = private
 	for i, dir := range privateDirs(privateRoot) {
-		if err := ensureDirectory(dir); err != nil {
-			return nil, err
+		if create {
+			if err := ensureDirectory(dir); err != nil {
+				return nil, err
+			}
 		}
 		info, err := os.Lstat(dir)
 		if err != nil || !privateDirectory(info) {
-			return nil, fmt.Errorf("Tencent Map API catalog requires private directories")
+			if create {
+				return nil, fmt.Errorf("Tencent Map API catalog requires private directories")
+			}
+			private.missing = os.IsNotExist(err)
+			return manager, nil
 		}
-		identity[i] = info
+		private.privateIdentity[i] = info
 	}
-	manager.apiMap, err = NewManager(privateRoot)
-	if err != nil {
+	if err := private.verifyPrivateCatalog(); err != nil {
 		return nil, err
-	}
-	manager.apiMap.privateIdentity = &identity
-	if manager.apiMap.root != privateRoot || manager.apiMap.verifyPrivateCatalog() != nil {
-		return nil, fmt.Errorf("Tencent Map API catalog changed during selection")
 	}
 	return manager, nil
 }
@@ -111,7 +144,7 @@ func (m *Manager) verifyPrivateCatalog() error {
 	}
 	for i, path := range privateDirs(m.root) {
 		current, err := os.Lstat(path)
-		if err != nil || !privateDirectory(current) || !os.SameFile(current, m.privateIdentity[i]) {
+		if m.privateIdentity[i] == nil || err != nil || !privateDirectory(current) || !os.SameFile(current, m.privateIdentity[i]) {
 			return fmt.Errorf("Tencent Map API catalog directory changed")
 		}
 	}

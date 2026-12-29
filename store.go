@@ -23,6 +23,7 @@ type Manager struct {
 	mu              sync.Mutex
 	hostCatalog     bool
 	privateIdentity *[3]os.FileInfo
+	missing         bool
 	apiMap          *Manager
 }
 
@@ -161,6 +162,9 @@ func (m *Manager) openIndexRoot() (*os.Root, error) {
 
 func (m *Manager) readIndex() (installationIndex, error) {
 	index := installationIndex{Version: 1, Entries: []Entry{}}
+	if m.missing {
+		return index, nil
+	}
 	dir, err := m.openIndexRoot()
 	if err != nil {
 		return index, err
