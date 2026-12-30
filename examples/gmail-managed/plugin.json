@@ -1,0 +1,13 @@
+{
+  "name": "gmail-managed",
+  "version": "0.1.0",
+  "description": "Read Gmail through the LuckyAgent host broker.",
+  "credential_requirement": {
+    "kind": "managed_http",
+    "service": "gmail-managed",
+    "scope": "gmail-managed",
+    "purpose": "gmail-read",
+    "permission": "google_gmail.read",
+    "field": "access_token"
+  }
+}

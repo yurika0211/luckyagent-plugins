@@ -3,9 +3,10 @@
 package plugins
 
 type Manifest struct {
-	Name        string `json:"name"`
-	Version     string `json:"version"`
-	Description string `json:"description,omitempty"`
+	Credential  *CredentialRequirement `json:"credential_requirement,omitempty"`
+	Name        string                 `json:"name"`
+	Version     string                 `json:"version"`
+	Description string                 `json:"description,omitempty"`
 }
 
 type Prompt struct {
@@ -71,8 +72,12 @@ type Installed struct {
 }
 
 type InstallOptions struct {
-	Ref     string
-	Subdir  string
-	Trust   bool
-	Replace bool
+	// TencentMapAPI opts into the API-only catalog. This is a host CLI action.
+	TencentMapAPI bool
+	// ExpectedDigest optionally pins the complete reviewed bundle snapshot.
+	ExpectedDigest string
+	Ref            string
+	Subdir         string
+	Trust          bool
+	Replace        bool
 }

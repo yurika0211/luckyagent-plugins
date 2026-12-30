@@ -1,0 +1,13 @@
+{
+  "name": "google-calendar-managed",
+  "version": "0.1.0",
+  "description": "Read Google Calendar events through the LuckyAgent host broker.",
+  "credential_requirement": {
+    "kind": "managed_http",
+    "service": "google-calendar-managed",
+    "scope": "google-calendar-managed",
+    "purpose": "calendar-read",
+    "permission": "google_calendar.read",
+    "field": "access_token"
+  }
+}

@@ -94,6 +94,15 @@ func Read(root string) (*Bundle, error) {
 	if err := loadHooks(bundle, fields["hooks"]); err != nil {
 		return nil, err
 	}
+	if requirement := manifest.Credential; requirement != nil && (requirement.Permission == "tencent_map.read" || requirement.Permission == "netease_mail.read") {
+		if manifest.Name != requirement.Service || len(bundle.MCPServers) != 0 || len(bundle.Hooks.PreToolUse) != 0 || len(bundle.Hooks.PostToolUse) != 0 ||
+			len(bundle.Skills) != 0 || len(bundle.Commands) != 0 || len(bundle.Agents) != 0 {
+			return nil, fmt.Errorf("Managed service needs a declarative host broker bundle without other contributions")
+		}
+	}
+	if err := validateGoogleReadBundle(bundle, fields); err != nil {
+		return nil, err
+	}
 	return bundle, nil
 }
 
@@ -207,7 +216,7 @@ func validateManifestFields(fields map[string]json.RawMessage) error {
 	// are rejected because they may describe execution capabilities we do not
 	// implement; accepting them would falsely promise compatibility.
 	known := map[string]bool{}
-	for _, name := range []string{"name", "version", "description", "author", "authors", "homepage", "repository", "license", "keywords", "category", "displayName", "interface", "skills", "commands", "agents", "hooks", "mcpServers", "mcp_servers"} {
+	for _, name := range []string{"name", "version", "description", "author", "authors", "homepage", "repository", "license", "keywords", "category", "displayName", "interface", "credential_requirement", "skills", "commands", "agents", "hooks", "mcpServers", "mcp_servers"} {
 		known[name] = true
 	}
 	for _, name := range sortedKeys(fields) {

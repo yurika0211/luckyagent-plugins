@@ -48,7 +48,8 @@ source directory is never used as the active installed bundle.
       <sha256-digest>/
         plugin.json
         skills/...
-  .mutation.lock/          # present only while a mutation owns the lock
+  .mutation.guard          # stable file for OS locking where supported
+  .mutation.lock/          # legacy interlock and possible interruption marker
   .install-.../            # temporary staging; removed after the operation
 ```
 
@@ -131,10 +132,19 @@ valid siblings remain available. Hosts must not activate an entry with an error,
 even if its saved `enabled` flag is true. An unreadable, oversized or malformed
 index is an error for the whole operation rather than an empty installation list.
 
-Install, update, enable, disable and remove operations acquire a cross-process
-lock by creating `.mutation.lock`. An existing lock returns `ErrBusy`. There is
-no timeout, stale-lock expiry or automatic lock removal: another process may
-still be completing a mutation. After a crash, first confirm no plugin mutation
-is running, inspect the state, and then manually remove the empty lock directory.
-Do not delete `index.json` or `bundles` to clear a lock. Interrupted staging
-directories are not automatically garbage-collected.
+Install, update, enable, disable and remove still create `.mutation.lock` so
+older hosts also see an active mutation. On Windows, Linux, macOS and the
+supported BSD targets the manager first holds an exclusive OS lock on the
+persistent `.mutation.guard` file. The handle is released on process exit.
+The next holder may reuse a lock directory containing only the empty
+`guard-v1` marker directory. A live owner returns `ErrBusy`; time and process
+IDs are never used to decide ownership. Keep the guard file in place and use
+a local filesystem supporting these locks. This protocol does not coordinate
+hosts that do not share the same OS locking semantics.
+
+Unmarked directories (including older hosts or a crash during creation or
+cleanup), unexpected contents and other platforms require manual inspection.
+Confirm no mutation is running and check the index and snapshots before
+removing an abandoned empty lock directory. Never delete `index.json` or
+`bundles` to clear a lock. Interrupted staging directories are not automatically
+garbage-collected. Recovery permits a new operation and does not replay one.
